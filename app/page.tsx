@@ -92,6 +92,8 @@ export default function Page() {
           v.data &&
           old.data.version === v.data.version &&
           old.user?.id === v.user?.id &&
+          old.user?.otpMode === v.user?.otpMode &&
+          old.user?.otpEnabled === v.user?.otpEnabled &&
           old.announcement === v.announcement
             ? old
             : v,
@@ -277,6 +279,48 @@ export default function Page() {
           {state.local ? "Lokal · " : ""}
           {u.name}
         </span>
+        {!state.local && u.otpMode === "optional" && (
+          <details key={String(u.otpEnabled)}>
+            <summary>OTP {u.otpEnabled ? "aktif" : "nonaktif"}</summary>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const otp = new FormData(e.currentTarget).get("otp");
+                try {
+                  await send("otpPreference", { enabled: !u.otpEnabled, otp });
+                } catch {}
+              }}
+            >
+              <p>
+                Kirim kode ke email akun ini, lalu masukkan kodenya untuk{" "}
+                {u.otpEnabled ? "menonaktifkan" : "mengaktifkan"} OTP setiap
+                login.
+              </p>
+              <label>
+                Kode email
+                <input
+                  name="otp"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  required
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  send("otpPreference", { enabled: !u.otpEnabled }).catch(
+                    () => {},
+                  )
+                }
+              >
+                Kirim kode
+              </button>
+              <button className="primary">
+                {u.otpEnabled ? "Nonaktifkan OTP" : "Aktifkan OTP"}
+              </button>
+            </form>
+          </details>
+        )}
         {logout}
       </div>
       <div className={d ? "desk" : ""}>
