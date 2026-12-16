@@ -1,4 +1,5 @@
 // Cloudflare Pages Advanced Mode. Only dist/ is deployed.
+import { isBuiltin } from 'node:module'
 import { build } from 'esbuild'
 import { mkdir, copyFile, writeFile } from 'node:fs/promises'
 
@@ -48,6 +49,7 @@ await build({
     }
   `},
   plugins:[{name:'pages-response',setup(b){
+    b.onResolve({filter:/^[a-z]/},({path})=>isBuiltin(path)&&!path.startsWith('node:')?{path:'node:'+path,external:true}:undefined)
     b.onResolve({filter:/^next\/server$/},()=>({path:'response',namespace:'pages'}))
     b.onLoad({filter:/.*/,namespace:'pages'},()=>({contents:`
       export const NextResponse={json(data,init){
