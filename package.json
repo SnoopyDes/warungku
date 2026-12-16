@@ -1,0 +1,31 @@
+{
+  "name": "warungku",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "test": "node --test modules/*.test.mjs server/*.test.mjs",
+    "start": "next start",
+    "local": "node local.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@fontsource-variable/inter": "latest",
+    "@supabase/supabase-js": "^2.120.1",
+    "lucide-react": "latest",
+    "next": "^16",
+    "react": "^19",
+    "react-dom": "^19",
+    "read-excel-file": "^9.3.29",
+    "web-push": "^4.0.0",
+    "write-excel-file": "^4.1.17"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "playwright-core": "latest",
+    "prettier": "^3",
+    "typescript": "^5"
+  }
+}

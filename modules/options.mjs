@@ -1,0 +1,21 @@
+export const permissions = {
+  view: "Lihat barang",
+  price: "Lihat harga",
+  editPrice: "Ubah harga",
+  cost: "Lihat modal",
+  editCost: "Ubah modal",
+  create: "Tambah barang",
+  edit: "Edit barang",
+  delete: "Hapus barang",
+  category: "Kategori",
+  in: "Stok masuk",
+  out: "Stok keluar",
+  adjust: "Koreksi stok",
+  transfer: "Transfer",
+  history: "Riwayat",
+  expenses: "Pengeluaran",
+  reports: "Laporan",
+  import: "Impor",
+  export: "Ekspor",
+};
+export const modes = ["Private", "Invite Only", "Approval Required", "Public"];
