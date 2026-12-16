@@ -267,3 +267,78 @@ test("Scheduled snapshot runs once per WIB day, includes receipt and expires", a
   assert.equal(shop.backups.length, 1);
   assert.equal(shop.backups[0].snapshot.expenses[0].receipt, "baru");
 });
+test("OTP defaults, administrator-only policy and individual preference", async (t) => {
+  const { read, call, admin, owner, login, a } = await fixture();
+  const policy = { admin: "always", owner: "optional", staff: "off" };
+  assert.deepEqual(read(admin).otpPolicy, policy);
+  assert.equal(read(owner).user.otpEnabled, false);
+  await call(owner, "staff", {
+    ...user("pegawai"),
+    branches: [a],
+    active: true,
+    perms: ["view"],
+  });
+  await assert.rejects(call(owner, "otpPolicy", policy));
+  await assert.rejects(
+    call(admin, "otpPolicy", { ...policy, admin: "invalid" }),
+  );
+  const saved = { ...process.env };
+  t.after(() => {
+    process.env = saved;
+  });
+  Object.assign(process.env, {
+    WARUNG_LOCAL: "0",
+    SUPABASE_URL: "https://example.test",
+    SUPABASE_SERVICE_ROLE_KEY: "test",
+    SUPABASE_ANON_KEY: "test",
+  });
+  const otp = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const payload = JSON.parse(init.body);
+    return Response.json(
+      payload.token
+        ? {
+            user: { email: payload.email },
+            access_token: "test",
+            refresh_token: "test",
+            expires_in: 3600,
+          }
+        : {},
+    );
+  });
+  assert.ok(await login("satu"));
+  assert.ok(await login("pegawai"));
+  assert.equal(otp.mock.callCount(), 0);
+  assert.match(
+    (await call("", "login", { ...user("admin"), otpEnabled: false })).error,
+    /Kode dikirim/,
+  );
+  assert.ok(
+    (await call("", "login", { ...user("admin"), otp: "123456" })).token,
+  );
+  await assert.rejects(login("admin"), /Gunakan kode/);
+  await assert.rejects(
+    call(await login("pegawai"), "otpPreference", { enabled: true }),
+  );
+  assert.match(
+    (await call(owner, "otpPreference", { enabled: true })).error,
+    /Kode dikirim/,
+  );
+  assert.equal(read(owner).user.otpEnabled, false);
+  await call(owner, "otpPreference", { enabled: true, otp: "123456" });
+  assert.equal(read(owner).user.otpEnabled, true);
+  await assert.rejects(login("satu"), /Gunakan kode/);
+  await call(admin, "otpPolicy", {
+    admin: "always",
+    owner: "off",
+    staff: "first",
+  });
+  assert.ok(await login("satu"));
+  assert.match(
+    (await call("", "login", user("pegawai"))).error,
+    /Kode dikirim/,
+  );
+  assert.ok(
+    (await call("", "login", { ...user("pegawai"), otp: "123456" })).token,
+  );
+  assert.ok(await login("pegawai"));
+});
