@@ -28,6 +28,14 @@ function Form({
               });
             } else p[key] = v;
           }
+          if (
+            type === "otpPolicy" &&
+            p.admin !== "always" &&
+            !confirm(
+              "OTP Super Admin tidak lagi wajib setiap login. Simpan pilihan ini?",
+            )
+          )
+            return;
           if (type === "staff")
             for (const k of ["perms", "branches"]) p[k] = f.getAll(k);
           if (
@@ -137,6 +145,36 @@ export function Admin({ state, send }: any) {
   return (
     <>
       <h1>Platform</h1>
+      {!state.local && state.otpPolicy && (
+        <Form
+          type="otpPolicy"
+          title="Kebijakan OTP"
+          send={send}
+          submit="Simpan kebijakan OTP"
+        >
+          <p>
+            Berlaku mulai login berikutnya. Pada mode opsional, setiap pengguna
+            bisa mengaktifkan OTP di dashboard masing-masing.
+          </p>
+          <div className="grid">
+            {Object.entries({
+              admin: "Super Admin",
+              owner: "Pemilik warung",
+              staff: "Karyawan",
+            }).map(([role, title]) => (
+              <label key={role}>
+                {title}
+                <select name={role} defaultValue={state.otpPolicy[role]}>
+                  <option value="always">Wajib setiap login</option>
+                  <option value="first">Hanya verifikasi pertama</option>
+                  <option value="optional">Opsional</option>
+                  <option value="off">Nonaktif</option>
+                </select>
+              </label>
+            ))}
+          </div>
+        </Form>
+      )}
       <div className="grid">
         <Form title="Pendaftaran dan batas" send={send} type="platform">
           <label>
@@ -154,16 +192,7 @@ export function Admin({ state, send }: any) {
             "text",
             false,
           )}
-          {!state.local && (
-            <label>
-              <input
-                type="checkbox"
-                name="twoFactor"
-                defaultChecked={state.twoFactor}
-              />{" "}
-              Kode email setiap login
-            </label>
-          )}
+
           <p>Isi 0 untuk tanpa batas.</p>
           {["shops", "branches", "staff", "products"].map((k, i) =>
             input(
