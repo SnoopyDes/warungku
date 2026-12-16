@@ -17,6 +17,16 @@ import * as catalog from "../modules/catalog.mjs";
 import * as stock from "../modules/stock.mjs";
 import * as finance from "../modules/finance.mjs";
 import { verifyMail } from "./mail.mjs";
+const defaultOtp = { admin: "always", owner: "optional", staff: "off" };
+function policy(db) {
+  return db.otpPolicy ?? defaultOtp;
+}
+function requiresOtp(db, user) {
+  const mode = policy(db)[user.role];
+  if (mode === "optional") return user.otpEnabled === true;
+  if (mode === "first") return !user.verified;
+  return mode !== "off";
+}
 const handlers = { catalog, stock, finance };
 function number(x, max = 100000) {
   check(Number.isInteger(+x) && +x >= 0 && +x <= max, "Angka tidak valid");
@@ -42,7 +52,11 @@ export function view(db, u) {
     announcement: db.announcement,
   };
   if (!u) return base;
-  const user = publicUser(u);
+  const user = {
+    ...publicUser(u),
+    otpMode: policy(db)[u.role],
+    otpEnabled: !!u.otpEnabled,
+  };
   if (u.role === "admin")
     return {
       ...base,
@@ -51,7 +65,7 @@ export function view(db, u) {
       log: db.log,
       limits: db.limits,
       maintenance: db.maintenance,
-      twoFactor: db.twoFactor,
+      otpPolicy: policy(db),
       shops: db.shops.map(
         ({ id, name, enabled, branches, products, backups, disabled }) => ({
           id,
@@ -112,12 +126,23 @@ export function maintain(db, now = Date.now()) {
   return changed;
 }
 async function admin(db, u, t, p) {
-  if (t === "platform") {
+  if (t === "otpPolicy") {
+    const rules = {};
+    for (const role of Object.keys(defaultOtp)) {
+      check(
+        ["always", "first", "optional", "off"].includes(p[role]),
+        "Kebijakan OTP tidak valid",
+      );
+      rules[role] = p[role];
+    }
+    db.otpPolicy = rules;
+    delete db.twoFactor;
+  } else if (t === "platform") {
     check(modes.includes(p.mode));
     db.mode = p.mode;
     db.announcement = String(p.announcement || "").slice(0, 500);
     db.maintenance = !!p.maintenance;
-    db.twoFactor = !!p.twoFactor;
+
     for (const k of ["shops", "staff", "branches", "products"])
       db.limits[k] = number(p[k]);
   } else if (t === "invite") {
@@ -302,7 +327,7 @@ export async function action(
       return { error: "Akun belum aktif atau kredensial salah" };
     }
     if (a.role !== "admin") context(db, a, branch);
-    if (!(await verifyMail(a, p.otp, now, db.twoFactor)))
+    if (requiresOtp(db, a) && !(await verifyMail(a, p.otp, now, true)))
       return { error: "Kode dikirim. Isi kode email dan tekan Masuk lagi." };
     const value = key();
     db.sessions = db.sessions.filter(
@@ -317,6 +342,18 @@ export async function action(
     return { token: "" };
   }
   check(u, "Sesi berakhir");
+  if (t === "otpPreference") {
+    check(policy(db)[u.role] === "optional" && typeof p.enabled === "boolean");
+    if (p.enabled === !!u.otpEnabled) return {};
+    if (!(await verifyMail(u, p.otp, Date.now(), true)))
+      return {
+        error:
+          "Kode dikirim. Masukkan kode email untuk mengonfirmasi perubahan.",
+      };
+    u.otpEnabled = p.enabled;
+    audit(db, u, p.enabled ? "OTP diaktifkan" : "OTP dinonaktifkan");
+    return {};
+  }
   if (t === "logoutAll") {
     revoke(db, u.id);
     return { token: "" };
