@@ -231,6 +231,18 @@ export function apply(data, type, payload, ctx) {
     for (const p of payload.ids.map(get)) p.category = category;
     return;
   }
+  if (type === "catalog.import" && payload.sheet) {
+    const result = planImport(
+      data,
+      payload.sheet,
+      ctx,
+      payload.replaceStock === true,
+    );
+    data.products = result.products;
+    data.balances = result.balances;
+    data.moves = result.moves.concat(data.moves);
+    return;
+  }
   check(
     type === "catalog.import" &&
       can("import") &&
@@ -251,4 +263,229 @@ export function apply(data, type, payload, ctx) {
     products.length = count;
     throw e;
   }
+}
+import { importBalance } from "./stock.mjs";
+const columns = [
+  "Kode",
+  "Nama",
+  "Satuan",
+  "Harga Modal",
+  "Harga Jual",
+  "Stok Awal",
+  "Kategori",
+  "Barcode",
+  "Alias",
+  "Supplier",
+  "Minimum",
+  "Kemasan (JSON)",
+];
+export function templateSheets(fields = []) {
+  const headers = [
+    ...columns,
+    ...fields.filter((f) => f.mode !== "hidden").map((f) => "Kolom " + f.name),
+  ];
+  const title = (names) =>
+    names.map((value) => ({
+      value,
+      backgroundColor: "#00795B",
+      color: "#FFFFFF",
+      fontWeight: "bold",
+    }));
+  const widths = headers.map((h, i) => ({
+    width: i === 1 ? 32 : i === 11 ? 50 : Math.max(18, h.length + 4),
+  }));
+  const info = [
+    [
+      "Kode",
+      "Unik, format teks. Kode yang sudah ada memperbarui barang tersebut.",
+    ],
+    [
+      "Nama & Satuan",
+      "Wajib untuk barang baru. Satuan dasar barang lama tidak dapat diganti.",
+    ],
+    [
+      "Harga Modal",
+      "Modal per satuan dasar, bukan harga satu dus. Isikan 0 jika gratis.",
+    ],
+    [
+      "Harga Jual",
+      "Harga jual per satuan dasar. Gunakan angka tanpa simbol mata uang.",
+    ],
+    [
+      "Stok Awal",
+      "Jumlah dalam satuan dasar. Stok lama hanya diganti jika opsi koreksi dipilih.",
+    ],
+    ["Sel kosong", "Nilai lama dipertahankan. Angka 0 berarti nol."],
+    ["Barcode", "Gunakan format teks agar nol di depan tetap ada."],
+    ["Kemasan (JSON)", "Opsional. Contoh tersedia di lembar Contoh."],
+    ...fields
+      .filter((f) => f.mode !== "hidden")
+      .map((f) => [
+        "Kolom " + f.name,
+        f.mode === "required" ? "Wajib diisi untuk barang baru" : "Opsional",
+      ]),
+  ];
+  return [
+    { sheet: "Barang", columns: widths, data: [title(headers)] },
+    {
+      sheet: "Contoh",
+      columns: widths,
+      data: [
+        title(headers),
+        [
+          "BRG001",
+          "Mi Goreng",
+          "pcs",
+          2700,
+          3500,
+          40,
+          "Makanan",
+          "001234567",
+          "Mi",
+          "Grosir",
+          10,
+          '[{"name":"dus","factor":40,"price":130000}]',
+        ],
+        ["BRG002", "Gula Pasir", "kg", 15000, 18000, 12.5, "Sembako"],
+      ],
+    },
+    {
+      sheet: "Petunjuk",
+      columns: [{ width: 26 }, { width: 102 }],
+      data: [
+        title(["WarungKu", "Isi lembar Barang. Lembar Contoh tidak diimpor."]),
+        ...info,
+      ],
+    },
+  ];
+}
+export function planImport(data, sheet, ctx, replaceStock = false) {
+  check(
+    ctx.can("import") &&
+      data.branches.every((b) => ctx.allowedBranches.includes(b.id)),
+  );
+  check(
+    Array.isArray(sheet) && Array.isArray(sheet[0]),
+    "Lembar pertama kosong",
+  );
+  const headers = sheet[0]
+    .map((h) => String(h ?? "").trim())
+    .map((h) =>
+      h === "Modal"
+        ? "Harga Modal"
+        : h === "Harga"
+          ? "Harga Jual"
+          : h === "Stok"
+            ? "Stok Awal"
+            : h,
+    );
+  check(headers.includes("Kode"), "Kolom Kode wajib ada pada baris pertama");
+  check(
+    new Set(headers.filter(Boolean)).size === headers.filter(Boolean).length,
+    "Nama kolom duplikat",
+  );
+  const staged = {
+    ...data,
+    products: structuredClone(data.products),
+    balances: structuredClone(data.balances),
+    moves: [],
+  };
+  const seen = new Set(),
+    summary = { created: 0, updated: 0, stocks: 0, skipped: 0 };
+  const filled = (v) => v != null && String(v).trim() !== "";
+  for (let i = 1; i < sheet.length; i++) {
+    try {
+      const line = sheet[i];
+      if (!line || !line.some(filled)) continue;
+      const get = (k) => {
+        const v = line[headers.indexOf(k)];
+        return filled(v) ? v : undefined;
+      };
+      const code = text(get("Kode"), "Kode", true);
+      const key = code.toLowerCase();
+      check(!seen.has(key), "Kode duplikat " + code);
+      seen.add(key);
+      const old = staged.products.find((x) => x.code.toLowerCase() === key);
+      check(
+        !old?.deleted && !old?.archived,
+        "Pulihkan barang yang diarsipkan atau dihapus terlebih dahulu",
+      );
+      const unit = text(get("Satuan") ?? old?.unit, "Satuan", true);
+      const units = structuredClone(old?.units || [{ name: unit, factor: 1 }]);
+      if (get("Barcode") !== undefined) units[0].barcode = get("Barcode");
+      let prices = {};
+      if (get("Harga Jual") !== undefined) prices[unit] = get("Harga Jual");
+      if (get("Kemasan (JSON)") !== undefined) {
+        let extras;
+        try {
+          extras = JSON.parse(get("Kemasan (JSON)"));
+        } catch {
+          throw Error("Format Kemasan (JSON) salah");
+        }
+        check(Array.isArray(extras), "Kemasan harus berupa daftar JSON");
+        for (const u of extras) {
+          const name = text(u.name, "nama kemasan", true);
+          check(name !== unit, "Kemasan sama dengan satuan dasar");
+          const current = units.find((v) => v.name === name);
+          if (current) {
+            check(
+              +u.factor === current.factor,
+              "Konversi lama tidak boleh diganti lewat Excel",
+            );
+            if (filled(u.barcode)) current.barcode = u.barcode;
+          } else units.push({ name, factor: u.factor, barcode: u.barcode });
+          if (filled(u.price)) prices[name] = u.price;
+        }
+      }
+      const extra = { ...old?.extra };
+      for (const f of data.fields)
+        if (f.mode !== "hidden" && get("Kolom " + f.name) !== undefined)
+          extra[f.name] = get("Kolom " + f.name);
+      const hasPrice = Object.keys(prices).length > 0;
+      const record = {
+        id: old?.id,
+        code: old?.code ?? code,
+        name: get("Nama") ?? old?.name ?? "",
+        category: get("Kategori") ?? old?.category,
+        alias: get("Alias") ?? old?.alias,
+        supplier: get("Supplier") ?? old?.supplier,
+        unit,
+        units,
+        extra,
+        min: get("Minimum"),
+      };
+      apply(staged, "catalog.save", record, ctx);
+      const p = old || staged.products.at(-1);
+      if (hasPrice) {
+        check(
+          ctx.can("editPrice") && ctx.can("price"),
+          "Perlu izin mengubah harga",
+        );
+        const map = (p.prices[ctx.branch] ??= {});
+        for (const [k, v] of Object.entries(prices)) {
+          const n = number(v, "harga jual");
+          if (old && map[k] !== n)
+            (p.priceChangedAt ??= {})[ctx.branch] = ctx.now;
+          map[k] = n;
+        }
+      }
+      const cost = get("Harga Modal"),
+        stock = get("Stok Awal");
+      const qty = old && !replaceStock ? undefined : stock;
+      if (stock !== undefined && qty === undefined) summary.skipped++;
+      if (qty !== undefined) summary.stocks++;
+      if (cost !== undefined || qty !== undefined)
+        importBalance(staged, ctx, p, !old, qty, cost);
+      summary[old ? "updated" : "created"]++;
+    } catch (e) {
+      throw Error("Baris " + (i + 1) + " · " + e.message);
+    }
+  }
+  check(seen.size, "Isi data di lembar pertama, di bawah judul kolom");
+  return {
+    summary,
+    products: staged.products,
+    balances: staged.balances,
+    moves: staged.moves,
+  };
 }
