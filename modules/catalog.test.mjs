@@ -49,3 +49,86 @@ test("Catalog rejects duplicate batch, missing fields, cross-branch edits and pu
     apply(shop, "catalog.status", { ids: [item.id], status: "active" }, ctx),
   );
 });
+test("Excel upsert respects blanks, cost, unit prices, branch and physical stock", () => {
+  const db = {
+    products: [],
+    branches: [{ id: "a" }, { id: "b" }],
+    fields: [],
+    balances: [],
+    moves: [],
+  };
+  const ctx = {
+    branch: "a",
+    allowedBranches: ["a", "b"],
+    name: "Andi",
+    now: new Date().toISOString(),
+    can: () => true,
+  };
+  const run = (sheet, replaceStock = false, c = ctx) =>
+    apply(db, "catalog.import", { sheet, replaceStock }, c);
+  const grid = [
+    [
+      "Kode",
+      "Nama",
+      "Satuan",
+      "Harga Modal",
+      "Harga Jual",
+      "Stok Awal",
+      "Barcode",
+      "Kemasan (JSON)",
+    ],
+    [
+      "A01",
+      "Mi",
+      "pcs",
+      2700,
+      3500,
+      40,
+      "001",
+      '[{"name":"dus","factor":40,"price":130000}]',
+    ],
+  ];
+  run(grid);
+  assert.equal(db.balances[0].qty, 40);
+  assert.equal(db.balances[0].cost, 2700);
+  assert.equal(db.moves[0].qty, 40);
+  const id = db.products[0].id;
+  const patch = [
+    ["Kode", "Harga", "Modal", "Stok", "Nama"],
+    ["a01", 3700, 2800, 25, ""],
+  ];
+  run(patch);
+  assert.equal(db.balances[0].qty, 40);
+  assert.equal(db.products[0].name, "Mi");
+  assert.equal(db.products[0].units[0].barcode, "001");
+  assert.equal(db.products[0].prices.a.dus, 130000);
+  assert.equal(db.products[0].prices.a.pcs, 3700);
+  assert.equal(db.products[0].id, id);
+  assert.equal(db.balances[0].cost, 2800);
+  run(patch, true);
+  assert.equal(db.moves[0].qty, -15);
+  assert.equal(db.balances[0].batches[0].qty, 25);
+  const n = db.moves.length;
+  run(patch, true);
+  assert.equal(db.moves.length, n);
+  run(grid, false, { ...ctx, branch: "b" });
+  assert.equal(db.products.length, 1);
+  assert.equal(db.products[0].prices.a.pcs, 3700);
+  const before = structuredClone(db);
+  assert.throws(() => run([...patch, ["A01", 3000]], true), /duplikat/);
+  assert.throws(
+    () => run([patch[0], ["A01", 5000], ["B01", -1]], true),
+    /Baris 3/,
+  );
+  for (const perm of ["editCost", "editPrice", "adjust", "edit", "import"])
+    assert.throws(() => run(grid, true, { ...ctx, can: (k) => k !== perm }));
+  assert.deepEqual(db, before);
+  run(
+    [
+      ["Kode", "Stok Awal"],
+      ["A01", 0],
+    ],
+    true,
+  );
+  assert.equal(db.balances[0].qty, 0);
+});
