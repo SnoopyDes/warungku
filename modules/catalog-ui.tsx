@@ -1,7 +1,7 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
 import { ScanBarcode, Star, Plus, FileDown, FileUp } from "lucide-react";
-import { matches } from "./catalog.mjs";
+import { matches, templateSheets, planImport } from "./catalog.mjs";
 
 export function Scanner({ onCode }: { onCode: (value: string) => void }) {
   const [active, start] = useState(false);
@@ -199,50 +199,48 @@ export default function Catalog({
     ]);
     await write([header, ...rows]).toFile("Katalog.xlsx");
   }
+
+  const [pending, review] = useState<any>(null);
+  const [notice, notify] = useState("");
+  async function template() {
+    const { default: write } = await import("write-excel-file/browser");
+    await write(templateSheets(visible) as any).toFile(
+      "Template-WarungKu.xlsx",
+    );
+  }
+  function preview(sheet, replaceStock = false) {
+    const { summary } = planImport(
+      data,
+      sheet,
+      {
+        can,
+        branch,
+        allowedBranches: data.branches.map((b) => b.id),
+        now: new Date().toISOString(),
+        name: "Pratinjau",
+      },
+      replaceStock,
+    );
+    review({ sheet, summary, replaceStock, version: data.version });
+  }
   async function upload(file: File) {
+    notify("");
     const { readSheet } = await import("read-excel-file/browser");
-    const [cols, ...lines] = await readSheet(file);
-    if (!cols || !["Kode", "Nama", "Satuan"].every((k) => cols.includes(k)))
-      throw Error("Excel perlu kolom Kode, Nama, dan Satuan.");
-    const rows = lines.map((line, i) => {
-      const get = (k) => line[cols.indexOf(k)] ?? "";
-      const unit = String(get("Satuan"));
-      let more;
-      try {
-        more = JSON.parse(String(get("Kemasan (JSON)") || "[]"));
-        if (!Array.isArray(more)) throw Error();
-      } catch {
-        throw Error("Format kemasan salah di baris " + (i + 2));
-      }
-      return {
-        name: get("Nama"),
-        code: get("Kode"),
-        category: can("category") ? get("Kategori") || "Umum" : undefined,
-        unit,
-        units: [{ name: unit, factor: 1, barcode: get("Barcode") }, ...more],
-        min: get("Minimum") || 0,
-        alias: get("Alias"),
-        supplier: get("Supplier"),
-        prices:
-          priceEdit && cols.includes("Harga")
-            ? Object.fromEntries([
-                [unit, get("Harga") || 0],
-                ...more.map((u) => [u.name, u.price ?? 0]),
-              ])
-            : undefined,
-        extra: Object.fromEntries(
-          visible.map((f) => [f.name, get("Kolom " + f.name)]),
-        ),
-      };
-    });
-    if (
-      confirm(
-        "Tambah " +
-          rows.length +
-          " barang? Stok, modal, dan foto tidak diimpor.",
-      )
-    )
-      await send("catalog.import", { rows });
+    preview(await readSheet(file));
+  }
+  async function commit() {
+    if (data.version !== pending.version)
+      throw Error("Data berubah. Batalkan dan pilih ulang file.");
+    const { sheet, replaceStock, summary } = pending;
+    await send("catalog.import", { sheet, replaceStock });
+    review(null);
+    notify(
+      "Impor berhasil · " +
+        summary.created +
+        " barang baru · " +
+        summary.updated +
+        " barang diperbarui.",
+    );
   }
   const patch = (changes) => edit((prev) => ({ ...prev, ...changes }));
   const unitPatch = (i, changes) =>
@@ -267,6 +265,60 @@ export default function Catalog({
       {error}
     </p>
   );
+  if (pending)
+    return (
+      <section>
+        <h2>Pratinjau impor Excel</h2>
+        <p>
+          {data.branches.find((b) => b.id === branch)?.name} ·{" "}
+          {pending.summary.created} barang baru · {pending.summary.updated}{" "}
+          barang lama
+        </p>
+        <p>
+          Nama dan detail katalog berlaku di semua cabang. Harga, modal per
+          satuan dasar dan stok hanya berlaku di cabang ini. Sel kosong
+          mempertahankan nilai lama.
+        </p>
+        <p>
+          Stok diisi pada {pending.summary.stocks} barang. Stok lama dilewati
+          pada {pending.summary.skipped} barang.
+        </p>
+        {(pending.summary.skipped > 0 || pending.replaceStock) && (
+          <label>
+            <input
+              type="checkbox"
+              checked={pending.replaceStock}
+              disabled={busy || !can("adjust")}
+              onChange={(e) => {
+                const next = e.target.checked;
+                run(() => preview(pending.sheet, next));
+              }}
+            />{" "}
+            Ganti stok barang lama sesuai Excel (termasuk 0). Selisih dicatat
+            sebagai koreksi stok.
+          </label>
+        )}
+        {message}
+        <div className="rowflex">
+          <button
+            disabled={busy}
+            onClick={() => {
+              review(null);
+              warn("");
+            }}
+          >
+            Batal
+          </button>
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => run(commit)}
+          >
+            Konfirmasi impor
+          </button>
+        </div>
+      </section>
+    );
   if (fields)
     return (
       <section>
@@ -557,6 +609,7 @@ export default function Catalog({
   return (
     <section>
       <div className="rowflex">
+        {notice && <p role="status">{notice}</p>}
         {shared && can("create") && (
           <button
             className="primary"
@@ -581,8 +634,12 @@ export default function Catalog({
             Ekspor Excel
           </button>
         )}
-        {shared && can("create") && can("import") && (
+        {shared && (can("create") || can("edit")) && can("import") && (
           <>
+            <button disabled={busy} onClick={() => run(template)}>
+              <FileDown size={16} />
+              Download Template Excel
+            </button>
             <button disabled={busy} onClick={() => file.current.click()}>
               <FileUp size={16} />
               Impor Excel
