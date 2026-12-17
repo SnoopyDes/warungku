@@ -295,3 +295,58 @@ export function suggest(cost, mode, value, step) {
     markup: cost ? (profit / cost) * 100 : null,
   };
 }
+
+// Absolute opening balances and explicit stock counts never create sales.
+export function importBalance(data, ctx, p, opening, quantity, cost) {
+  const { can, branch, now: at, name: by } = ctx;
+  let b = data.balances.find((x) => x.product === p.id && x.branch === branch);
+  const initial = opening || !b;
+  if (cost !== undefined) {
+    check(can("cost") && can("editCost"), "Perlu izin mengubah modal");
+    cost = amount(cost, true);
+  }
+  if (quantity !== undefined) {
+    check(
+      can(initial ? "in" : "adjust"),
+      initial ? "Perlu izin stok masuk" : "Perlu izin koreksi stok",
+    );
+    quantity = amount(quantity, true);
+    check(
+      !quantity || b || cost !== undefined,
+      "Isi Harga Modal untuk stok pertama (0 jika gratis)",
+    );
+  }
+  if (!b) {
+    b = { product: p.id, branch, cost: 0, qty: 0, batches: [] };
+    data.balances.push(b);
+  }
+  const previous = b.cost;
+  const delta = round((quantity ?? b.qty) - b.qty);
+  const next = cost ?? previous;
+  const movement = (kind, qty, revaluation) =>
+    data.moves.unshift({
+      id: crypto.randomUUID(),
+      at,
+      by,
+      product: p.id,
+      branch,
+      kind,
+      qty,
+      unit: p.unit,
+      factor: 1,
+      cost: next,
+      revaluation,
+      cogs: 0,
+      revenue: 0,
+      note: "Impor Excel",
+    });
+  if (previous !== next && !initial)
+    movement("in", 0, round(b.qty * (next - previous)));
+  b.cost = next;
+  if (delta) {
+    if (delta > 0) b.batches.push({ qty: delta, expiry: "" });
+    else take(b, -delta);
+    b.qty = quantity;
+    movement(initial ? "in" : "adjust", delta, 0);
+  } else if (initial && cost !== undefined) movement("in", 0, 0);
+}
